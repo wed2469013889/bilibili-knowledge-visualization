@@ -359,7 +359,6 @@ def show_interactions(df: pd.DataFrame) -> None:
             ["视频标题", "UP主名称", "播放量", "点赞率", "收藏率", "投币率", "综合互动率", "传播类型"]
         ],
         width="stretch",
-        theme=None,
         hide_index=True,
     )
 
