@@ -1,0 +1,20 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local runtime/output files
+outputs/
+*.log
+
+# Coursework documents are not required for cloud deployment
+*.docx
+*.doc
+
+# Editor/system files
+.DS_Store
+Thumbs.db
