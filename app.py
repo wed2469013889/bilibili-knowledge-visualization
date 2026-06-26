@@ -21,6 +21,7 @@ CLEAN_PATH = ROOT / "data" / "processed" / "bilibili_knowledge_clean.csv"
 
 NUMERIC_COLUMNS = ["播放量", "弹幕数", "评论数", "收藏数", "投币数", "分享数", "点赞数"]
 RATE_COLUMNS = ["点赞率", "投币率", "收藏率", "评论率", "分享率", "综合互动率"]
+INTERACTION_COUNT_COLUMNS = ["点赞数", "收藏数", "投币数", "评论数", "分享数", "弹幕数"]
 WEEKDAY_ORDER = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 DURATION_ORDER = ["0-3分钟", "3-10分钟", "10-30分钟", "30-60分钟", "60分钟以上"]
 
@@ -147,6 +148,229 @@ def top_chart(df: pd.DataFrame, metric: str, title: str, color: str = "#2f80ed")
         )
         .properties(height=360)
     )
+
+
+def pareto_curve_chart(df: pd.DataFrame, metric: str, title: str) -> alt.LayerChart:
+    """按指标降序计算累计贡献，用于观察头部集中度和长尾效应。"""
+
+    chart_df = df[[metric, "视频标题", "UP主名称", "BV号"]].copy()
+    chart_df[metric] = pd.to_numeric(chart_df[metric], errors="coerce").fillna(0)
+    chart_df = chart_df[chart_df[metric] > 0].sort_values(metric, ascending=False).reset_index(drop=True)
+    chart_df["排名"] = np.arange(1, len(chart_df) + 1)
+    chart_df["视频占比"] = chart_df["排名"] / max(len(chart_df), 1)
+    chart_df["累计贡献占比"] = chart_df[metric].cumsum() / max(chart_df[metric].sum(), 1)
+    chart_df["标题短名"] = chart_df["视频标题"].astype(str).str.slice(0, 28)
+
+    threshold_df = chart_df[chart_df["累计贡献占比"] >= 0.8].head(1).copy()
+    threshold_df["说明"] = "达到80%累计贡献"
+
+    curve = (
+        alt.Chart(chart_df, title=title)
+        .mark_line(color="#2f80ed", strokeWidth=3)
+        .encode(
+            x=alt.X("视频占比:Q", axis=alt.Axis(format="%"), title="按指标降序排列后的视频占比"),
+            y=alt.Y("累计贡献占比:Q", axis=alt.Axis(format="%"), title="累计贡献占比"),
+            tooltip=[
+                alt.Tooltip("排名:Q"),
+                alt.Tooltip("标题短名:N", title="视频标题"),
+                alt.Tooltip("UP主名称:N"),
+                alt.Tooltip(f"{metric}:Q", format=",.0f"),
+                alt.Tooltip("累计贡献占比:Q", format=".2%"),
+            ],
+        )
+    )
+    rule = (
+        alt.Chart(pd.DataFrame({"累计贡献占比": [0.8]}))
+        .mark_rule(color="#eb5757", strokeDash=[6, 4])
+        .encode(y="累计贡献占比:Q")
+    )
+    point = (
+        alt.Chart(threshold_df)
+        .mark_point(color="#eb5757", filled=True, size=90)
+        .encode(
+            x="视频占比:Q",
+            y="累计贡献占比:Q",
+            tooltip=[
+                alt.Tooltip("说明:N"),
+                alt.Tooltip("排名:Q"),
+                alt.Tooltip("视频占比:Q", format=".2%"),
+                alt.Tooltip("累计贡献占比:Q", format=".2%"),
+            ],
+        )
+    )
+    return (curve + rule + point).properties(height=360)
+
+
+def interaction_mix_chart(df: pd.DataFrame) -> alt.Chart:
+    """汇总不同传播类型的互动行为结构，并转换为占比。"""
+
+    columns = [column for column in INTERACTION_COUNT_COLUMNS if column in df.columns]
+    mix_df = df.groupby("传播类型", as_index=False)[columns].sum()
+    long_df = mix_df.melt(id_vars="传播类型", var_name="互动行为", value_name="互动次数")
+    long_df["类型总互动"] = long_df.groupby("传播类型")["互动次数"].transform("sum").replace(0, np.nan)
+    long_df["占比"] = (long_df["互动次数"] / long_df["类型总互动"]).fillna(0)
+
+    return (
+        alt.Chart(long_df, title="不同传播类型的互动行为结构占比")
+        .mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2)
+        .encode(
+            x=alt.X("传播类型:N", title=None, axis=alt.Axis(labelLimit=160)),
+            y=alt.Y("占比:Q", stack="normalize", axis=alt.Axis(format="%"), title="互动结构占比"),
+            color=alt.Color("互动行为:N", title="互动行为"),
+            tooltip=[
+                alt.Tooltip("传播类型:N"),
+                alt.Tooltip("互动行为:N"),
+                alt.Tooltip("互动次数:Q", format=",.0f"),
+                alt.Tooltip("占比:Q", format=".2%"),
+            ],
+        )
+        .properties(height=360)
+    )
+
+
+def cluster_profile_heatmap(df: pd.DataFrame) -> alt.LayerChart:
+    """对聚类画像指标做标准化，突出各传播类型的相对优势。"""
+
+    metrics = [
+        "播放量",
+        "点赞数",
+        "收藏数",
+        "投币数",
+        "评论数",
+        "分享数",
+        "视频时长_分钟",
+        "点赞率",
+        "收藏率",
+        "投币率",
+        "综合互动率",
+    ]
+    metrics = [metric for metric in metrics if metric in df.columns]
+    profile = df.groupby("传播类型", as_index=True)[metrics].mean()
+    std = profile.std(axis=0, ddof=0).replace(0, np.nan)
+    zscore = ((profile - profile.mean(axis=0)) / std).fillna(0)
+    heat_df = zscore.reset_index().melt(id_vars="传播类型", var_name="指标", value_name="标准化得分")
+
+    base = alt.Chart(heat_df, title="传播类型标准化特征画像热力图").encode(
+        x=alt.X("指标:N", sort=metrics, title=None, axis=alt.Axis(labelAngle=-35, labelLimit=120)),
+        y=alt.Y("传播类型:N", title=None, axis=alt.Axis(labelLimit=150)),
+        color=alt.Color(
+            "标准化得分:Q",
+            scale=alt.Scale(scheme="redblue", domainMid=0),
+            title="标准化得分",
+        ),
+        tooltip=[
+            alt.Tooltip("传播类型:N"),
+            alt.Tooltip("指标:N"),
+            alt.Tooltip("标准化得分:Q", format=".2f"),
+        ],
+    )
+    rect = base.mark_rect()
+    text = base.mark_text(fontSize=11).encode(text=alt.Text("标准化得分:Q", format=".1f"), color=alt.value("#111111"))
+    return (rect + text).properties(height=380)
+
+
+def time_heatmap_chart(df: pd.DataFrame) -> alt.Chart:
+    """将发布时间离散为星期和小时，计算平均播放量热力图。"""
+
+    time_df = (
+        df.groupby(["发布星期", "发布小时"], as_index=False)
+        .agg(
+            视频数量=("BV号", "count"),
+            平均播放量=("播放量", "mean"),
+            平均综合互动率=("综合互动率", "mean"),
+        )
+        .dropna(subset=["发布星期", "发布小时"])
+    )
+    return (
+        alt.Chart(time_df, title="发布星期-小时平均播放量热力图")
+        .mark_rect()
+        .encode(
+            x=alt.X("发布小时:O", title="发布小时"),
+            y=alt.Y("发布星期:N", sort=WEEKDAY_ORDER, title=None),
+            color=alt.Color("平均播放量:Q", scale=alt.Scale(scheme="blues"), title="平均播放量"),
+            tooltip=[
+                alt.Tooltip("发布星期:N"),
+                alt.Tooltip("发布小时:O"),
+                alt.Tooltip("视频数量:Q", format=",.0f"),
+                alt.Tooltip("平均播放量:Q", format=",.0f"),
+                alt.Tooltip("平均综合互动率:Q", format=".2%"),
+            ],
+        )
+        .properties(height=360)
+    )
+
+
+def duration_boxplot_chart(df: pd.DataFrame) -> alt.Chart:
+    """展示不同视频时长分组下综合互动率的离散程度。"""
+
+    chart_df = df[["视频时长分组", "综合互动率", "传播类型"]].copy()
+    return (
+        alt.Chart(chart_df, title="视频时长分组综合互动率箱线图")
+        .mark_boxplot(extent="min-max", size=46)
+        .encode(
+            x=alt.X("视频时长分组:N", sort=DURATION_ORDER, title=None),
+            y=alt.Y("综合互动率:Q", axis=alt.Axis(format="%"), title="综合互动率分布"),
+            color=alt.Color("视频时长分组:N", legend=None),
+        )
+        .properties(height=360)
+    )
+
+
+def up_efficiency_chart(df: pd.DataFrame) -> alt.LayerChart:
+    """按UP主聚合，构建播放效率和互动效率象限图。"""
+
+    up_df = (
+        df.groupby("UP主名称", as_index=False)
+        .agg(
+            视频数量=("BV号", "count"),
+            总播放量=("播放量", "sum"),
+            平均播放量=("播放量", "mean"),
+            平均综合互动率=("综合互动率", "mean"),
+        )
+        .sort_values("总播放量", ascending=False)
+        .head(50)
+    )
+    play_median = up_df["平均播放量"].median()
+    rate_median = up_df["平均综合互动率"].median()
+    up_df["效率象限"] = np.select(
+        [
+            (up_df["平均播放量"] >= play_median) & (up_df["平均综合互动率"] >= rate_median),
+            (up_df["平均播放量"] >= play_median) & (up_df["平均综合互动率"] < rate_median),
+            (up_df["平均播放量"] < play_median) & (up_df["平均综合互动率"] >= rate_median),
+        ],
+        ["高播放高互动", "高播放低互动", "低播放高互动"],
+        default="低播放低互动",
+    )
+
+    scatter = (
+        alt.Chart(up_df, title="UP主传播效率象限图")
+        .mark_circle(opacity=0.76)
+        .encode(
+            x=alt.X("平均播放量:Q", scale=alt.Scale(type="log"), title="平均播放量（对数轴）"),
+            y=alt.Y("平均综合互动率:Q", axis=alt.Axis(format="%"), title="平均综合互动率"),
+            size=alt.Size("视频数量:Q", title="视频数量", scale=alt.Scale(range=[70, 520])),
+            color=alt.Color("效率象限:N", title="效率象限"),
+            tooltip=[
+                alt.Tooltip("UP主名称:N"),
+                alt.Tooltip("视频数量:Q"),
+                alt.Tooltip("总播放量:Q", format=",.0f"),
+                alt.Tooltip("平均播放量:Q", format=",.0f"),
+                alt.Tooltip("平均综合互动率:Q", format=".2%"),
+                alt.Tooltip("效率象限:N"),
+            ],
+        )
+    )
+    vertical = (
+        alt.Chart(pd.DataFrame({"平均播放量": [play_median]}))
+        .mark_rule(color="#667085", strokeDash=[6, 4])
+        .encode(x="平均播放量:Q")
+    )
+    horizontal = (
+        alt.Chart(pd.DataFrame({"平均综合互动率": [rate_median]}))
+        .mark_rule(color="#667085", strokeDash=[6, 4])
+        .encode(y="平均综合互动率:Q")
+    )
+    return (scatter + vertical + horizontal).properties(height=430)
 
 
 def make_filters(df: pd.DataFrame) -> pd.DataFrame:
@@ -521,6 +745,39 @@ def show_correlation_cluster(df: pd.DataFrame) -> None:
     st.dataframe(profile, width="stretch", hide_index=True)
 
 
+def show_professional_charts(df: pd.DataFrame) -> None:
+    st.header("专业化图表分析")
+    st.caption("本页图表基于排序累计、标准化、分组聚合、箱线统计和象限划分等二次处理结果生成。")
+
+    tab1, tab2, tab3, tab4 = st.tabs(["长尾贡献", "互动结构", "时间与时长", "UP主效率"])
+
+    with tab1:
+        c1, c2 = st.columns(2)
+        c1.altair_chart(
+            pareto_curve_chart(df, "播放量", "播放量帕累托累计贡献曲线"),
+            width="stretch",
+            theme=None,
+        )
+        c2.altair_chart(
+            pareto_curve_chart(df, "点赞数", "点赞数帕累托累计贡献曲线"),
+            width="stretch",
+            theme=None,
+        )
+
+    with tab2:
+        c1, c2 = st.columns([1, 1.25])
+        c1.altair_chart(interaction_mix_chart(df), width="stretch", theme=None)
+        c2.altair_chart(cluster_profile_heatmap(df), width="stretch", theme=None)
+
+    with tab3:
+        c1, c2 = st.columns(2)
+        c1.altair_chart(time_heatmap_chart(df), width="stretch", theme=None)
+        c2.altair_chart(duration_boxplot_chart(df), width="stretch", theme=None)
+
+    with tab4:
+        st.altair_chart(up_efficiency_chart(df), width="stretch", theme=None)
+
+
 def show_missing_data_help() -> None:
     st.title("B站知识区热门视频传播效果分析")
     st.warning("未找到清洗后的数据文件。")
@@ -562,6 +819,7 @@ def main() -> None:
             "时间与时长分析",
             "UP主与关键词分析",
             "相关性与聚类分析",
+            "专业化图表分析",
         ],
     )
 
@@ -579,6 +837,8 @@ def main() -> None:
         show_up_keywords(filtered)
     elif page == "相关性与聚类分析":
         show_correlation_cluster(filtered)
+    elif page == "专业化图表分析":
+        show_professional_charts(filtered)
 
 
 if __name__ == "__main__":
